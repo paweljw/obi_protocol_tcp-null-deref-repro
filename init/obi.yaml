@@ -1,0 +1,11 @@
+# Minimal OBI config for the repro VM: trace anything under /load/, show a span
+# counter on the serial console so attach is visible, export nothing.
+log_level: INFO
+trace_printer: counter
+
+discovery:
+  # fast discovery so churn cycles actually get attached within their lifetime
+  poll_interval: 500ms
+  min_process_age: 1s
+  instrument:
+    - exe_path: /load/*

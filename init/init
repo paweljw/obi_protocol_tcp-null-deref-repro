@@ -1,0 +1,93 @@
+#!/bin/busybox ash
+# /init for the repro microVM. No rootfs, no init system: mount the minimum,
+# read scenario= from /proc/cmdline, run it. Everything lands on ttyS0, which
+# qemu captures to the oops log — including the kernel oops itself.
+
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+if ! mount -t devtmpfs dev /dev 2>/dev/null; then
+	mknod -m 666 /dev/null c 1 3
+fi
+# OBI pins maps under /sys/fs/bpf; on a real box systemd mounts bpffs, here we do it
+mount -t bpf bpf /sys/fs/bpf 2>/dev/null
+
+if ! ip link set lo up 2>/dev/null; then
+	echo "FATAL: cannot bring up loopback (built-in? check kernel config)" >&2
+fi
+
+scenario=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^scenario=//p')
+[ -n "$scenario" ] || scenario=none
+
+echo "=== repro-vm: scenario=$scenario kernel=$(uname -r) ==="
+
+start_obi() {
+	/obi/obi -config /etc/repro-obi.yaml &
+	# let OBI load its BPF programs and arm discovery before the payload starts
+	sleep 3
+}
+
+case $scenario in
+none)
+	echo "control: no load, sleeping"
+	while :; do sleep 3600; done
+	;;
+tls)
+	exec /load/tlshammer
+	;;
+tcp)
+	exec /load/tcphammer
+	;;
+fork)
+	exec /load/forkhammer
+	;;
+obi-tls)
+	start_obi
+	exec /load/tlshammer
+	;;
+obi-tcp)
+	/obi/obi -config /etc/repro-obi-tcp.yaml &
+	sleep 3
+	exec /load/tcphammer
+	;;
+obi-fork)
+	start_obi
+	exec /load/forkhammer
+	;;
+obi-churn)
+	# attach/detach churn: a probed process is born and killed every cycle,
+	# so OBI's discovery keeps attaching to fresh PIDs (the Dec-2024
+	# __uprobe_perf_func UAF lived in exactly this path)
+	start_obi
+	echo "churn: respawning /load/tlshammer every 4s"
+	while :; do
+		/load/tlshammer &
+		pid=$!
+		sleep 4
+		kill "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+	done
+	;;
+obi-signal)
+	# signal pressure on a traced process: the oops rides exc_int3 ->
+	# exit_to_user_mode_loop, where pending signals meet uprobe fixups.
+	# SIGURG is ignored by Go (no console noise) but still delivered through
+	# the same path; one SIGUSR1 per 2s leaves a liveness marker.
+	start_obi
+	/load/tlshammer &
+	pid=$!
+	echo "signal: 200x SIGURG/s + SIGUSR1 every 2s against traced pid $pid"
+	n=0
+	while kill -0 "$pid" 2>/dev/null; do
+		kill -URG "$pid" 2>/dev/null
+		usleep 5000
+		n=$((n + 1))
+		if [ $((n % 400)) -eq 0 ]; then kill -USR1 "$pid" 2>/dev/null; fi
+	done
+	echo "signal: payload exited"
+	while :; do sleep 3600; done
+	;;
+*)
+	echo "unknown scenario '$scenario' (want: none|tls|tcp|fork|obi-tls|obi-tcp|obi-fork|obi-churn|obi-signal)"
+	while :; do sleep 3600; done
+	;;
+esac

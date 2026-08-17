@@ -1,0 +1,11 @@
+# OBI config for the obi-tcp repro: force generic TCP instrumentation so that
+# obi_protocol_tcp (generictracer) is loaded for the Go tcphammer binary.
+log_level: INFO
+trace_printer: counter
+
+discovery:
+  poll_interval: 500ms
+  min_process_age: 1s
+  skip_go_specific_tracers: true
+  instrument:
+    - exe_path: /load/*

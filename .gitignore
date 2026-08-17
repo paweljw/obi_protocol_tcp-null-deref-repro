@@ -1,0 +1,7 @@
+# Built artifacts
+initramfs.cpio.gz
+kernel/
+oops*.log
+
+# Go build cache
+bin/
